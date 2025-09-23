@@ -1,6 +1,13 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import type { FlowData, Node, FlowProperty, PropertyOverride, LegacyNode } from './types';
+import type { FlowData, Node, FlowProperty, PropertyOverride, LegacyNode, SessionVariable } from './types';
 import { migrateStatePropertiesToFlow, needsMigration, validateMigratedData } from './migration';
+import { 
+  serializeSessionVariableValue, 
+  deserializeSessionVariableValue, 
+  validateSessionVariable,
+  createSessionVariable,
+  updateSessionVariable
+} from './persistence';
 
 describe('Flow Persistence and Migration', () => {
   let sampleLegacyFlow: any;
@@ -301,6 +308,285 @@ describe('Flow Persistence and Migration', () => {
       expect(deserialized.nodes).toEqual(originalData.nodes);
       expect(deserialized.edges).toEqual(originalData.edges);
       expect(deserialized.flowProperties).toEqual(originalData.flowProperties);
+    });
+  });
+
+  describe('Session Variable Serialization', () => {
+    it('should serialize String values correctly', () => {
+      expect(serializeSessionVariableValue('test', 'String')).toBe('test');
+      expect(serializeSessionVariableValue(123, 'String')).toBe('123');
+      expect(serializeSessionVariableValue(null, 'String')).toBe('');
+    });
+
+    it('should serialize Boolean values correctly', () => {
+      expect(serializeSessionVariableValue(true, 'Boolean')).toBe('true');
+      expect(serializeSessionVariableValue(false, 'Boolean')).toBe('false');
+      expect(serializeSessionVariableValue('true', 'Boolean')).toBe('true');
+      expect(serializeSessionVariableValue('', 'Boolean')).toBe('false');
+    });
+
+    it('should serialize Integer values correctly', () => {
+      expect(serializeSessionVariableValue(42, 'Integer')).toBe('42');
+      expect(serializeSessionVariableValue('42', 'Integer')).toBe('42');
+      expect(serializeSessionVariableValue(42.7, 'Integer')).toBe('42');
+      expect(serializeSessionVariableValue('invalid', 'Integer')).toBe('0');
+    });
+
+    it('should serialize Float values correctly', () => {
+      expect(serializeSessionVariableValue(42.5, 'Float')).toBe('42.5');
+      expect(serializeSessionVariableValue('42.5', 'Float')).toBe('42.5');
+      expect(serializeSessionVariableValue(42, 'Float')).toBe('42');
+      expect(serializeSessionVariableValue('invalid', 'Float')).toBe('0');
+    });
+
+    it('should serialize Map values correctly', () => {
+      const mapValue = { key1: 'value1', key2: 'value2' };
+      expect(serializeSessionVariableValue(mapValue, 'Map')).toBe(JSON.stringify(mapValue));
+      expect(serializeSessionVariableValue(null, 'Map')).toBe('{}');
+      expect(serializeSessionVariableValue('string', 'Map')).toBe('{}');
+    });
+
+    it('should serialize Object values correctly', () => {
+      const objValue = { nested: { data: true }, array: [1, 2, 3] };
+      expect(serializeSessionVariableValue(objValue, 'Object')).toBe(JSON.stringify(objValue));
+      expect(serializeSessionVariableValue(null, 'Object')).toBe('{}');
+      expect(serializeSessionVariableValue('string', 'Object')).toBe('{}');
+    });
+  });
+
+  describe('Session Variable Deserialization', () => {
+    it('should deserialize String values correctly', () => {
+      expect(deserializeSessionVariableValue('test', 'String')).toBe('test');
+      expect(deserializeSessionVariableValue('', 'String')).toBe('');
+    });
+
+    it('should deserialize Boolean values correctly', () => {
+      expect(deserializeSessionVariableValue('true', 'Boolean')).toBe(true);
+      expect(deserializeSessionVariableValue('false', 'Boolean')).toBe(false);
+      expect(deserializeSessionVariableValue('TRUE', 'Boolean')).toBe(true);
+      expect(deserializeSessionVariableValue('', 'Boolean')).toBe(false);
+    });
+
+    it('should deserialize Integer values correctly', () => {
+      expect(deserializeSessionVariableValue('42', 'Integer')).toBe(42);
+      expect(deserializeSessionVariableValue('42.7', 'Integer')).toBe(42);
+      expect(deserializeSessionVariableValue('invalid', 'Integer')).toBe(0);
+      expect(deserializeSessionVariableValue('', 'Integer')).toBe(0);
+    });
+
+    it('should deserialize Float values correctly', () => {
+      expect(deserializeSessionVariableValue('42.5', 'Float')).toBe(42.5);
+      expect(deserializeSessionVariableValue('42', 'Float')).toBe(42);
+      expect(deserializeSessionVariableValue('invalid', 'Float')).toBe(0);
+      expect(deserializeSessionVariableValue('', 'Float')).toBe(0);
+    });
+
+    it('should deserialize Map values correctly', () => {
+      const mapValue = { key1: 'value1', key2: 'value2' };
+      expect(deserializeSessionVariableValue(JSON.stringify(mapValue), 'Map')).toEqual(mapValue);
+      expect(deserializeSessionVariableValue('invalid json', 'Map')).toEqual({});
+      expect(deserializeSessionVariableValue('', 'Map')).toEqual({});
+    });
+
+    it('should deserialize Object values correctly', () => {
+      const objValue = { nested: { data: true }, array: [1, 2, 3] };
+      expect(deserializeSessionVariableValue(JSON.stringify(objValue), 'Object')).toEqual(objValue);
+      expect(deserializeSessionVariableValue('invalid json', 'Object')).toEqual({});
+      expect(deserializeSessionVariableValue('', 'Object')).toEqual({});
+    });
+  });
+
+  describe('Session Variable Validation', () => {
+    it('should validate valid session variables', () => {
+      const validVariable: SessionVariable = {
+        id: 'test-1',
+        name: 'testVar',
+        type: 'String',
+        scope: 'Local',
+        value: 'test value',
+        createdAt: new Date(),
+        updatedAt: new Date()
+      };
+
+      const validation = validateSessionVariable(validVariable);
+      expect(validation.isValid).toBe(true);
+      expect(validation.errors).toHaveLength(0);
+    });
+
+    it('should detect empty variable names', () => {
+      const invalidVariable: SessionVariable = {
+        id: 'test-1',
+        name: '',
+        type: 'String',
+        scope: 'Local',
+        value: 'test',
+        createdAt: new Date(),
+        updatedAt: new Date()
+      };
+
+      const validation = validateSessionVariable(invalidVariable);
+      expect(validation.isValid).toBe(false);
+      expect(validation.errors.some(e => e.includes('name cannot be empty'))).toBe(true);
+    });
+
+    it('should detect invalid variable types', () => {
+      const invalidVariable: SessionVariable = {
+        id: 'test-1',
+        name: 'testVar',
+        type: 'InvalidType' as any,
+        scope: 'Local',
+        value: 'test',
+        createdAt: new Date(),
+        updatedAt: new Date()
+      };
+
+      const validation = validateSessionVariable(invalidVariable);
+      expect(validation.isValid).toBe(false);
+      expect(validation.errors.some(e => e.includes('Invalid session variable type'))).toBe(true);
+    });
+
+    it('should detect invalid variable scopes', () => {
+      const invalidVariable: SessionVariable = {
+        id: 'test-1',
+        name: 'testVar',
+        type: 'String',
+        scope: 'InvalidScope' as any,
+        value: 'test',
+        createdAt: new Date(),
+        updatedAt: new Date()
+      };
+
+      const validation = validateSessionVariable(invalidVariable);
+      expect(validation.isValid).toBe(false);
+      expect(validation.errors.some(e => e.includes('Invalid session variable scope'))).toBe(true);
+    });
+
+    it('should validate Integer values', () => {
+      const validIntVariable: SessionVariable = {
+        id: 'test-1',
+        name: 'testVar',
+        type: 'Integer',
+        scope: 'Local',
+        value: '42',
+        createdAt: new Date(),
+        updatedAt: new Date()
+      };
+
+      const invalidIntVariable: SessionVariable = {
+        ...validIntVariable,
+        value: 'not-a-number'
+      };
+
+      expect(validateSessionVariable(validIntVariable).isValid).toBe(true);
+      expect(validateSessionVariable(invalidIntVariable).isValid).toBe(false);
+    });
+
+    it('should validate Float values', () => {
+      const validFloatVariable: SessionVariable = {
+        id: 'test-1',
+        name: 'testVar',
+        type: 'Float',
+        scope: 'Local',
+        value: '42.5',
+        createdAt: new Date(),
+        updatedAt: new Date()
+      };
+
+      const invalidFloatVariable: SessionVariable = {
+        ...validFloatVariable,
+        value: 'not-a-number'
+      };
+
+      expect(validateSessionVariable(validFloatVariable).isValid).toBe(true);
+      expect(validateSessionVariable(invalidFloatVariable).isValid).toBe(false);
+    });
+
+    it('should validate Boolean values', () => {
+      const validBoolVariable: SessionVariable = {
+        id: 'test-1',
+        name: 'testVar',
+        type: 'Boolean',
+        scope: 'Local',
+        value: 'true',
+        createdAt: new Date(),
+        updatedAt: new Date()
+      };
+
+      const invalidBoolVariable: SessionVariable = {
+        ...validBoolVariable,
+        value: 'maybe'
+      };
+
+      expect(validateSessionVariable(validBoolVariable).isValid).toBe(true);
+      expect(validateSessionVariable(invalidBoolVariable).isValid).toBe(false);
+    });
+
+    it('should validate Map values', () => {
+      const validMapVariable: SessionVariable = {
+        id: 'test-1',
+        name: 'testVar',
+        type: 'Map',
+        scope: 'Local',
+        value: JSON.stringify({ key: 'value' }),
+        createdAt: new Date(),
+        updatedAt: new Date()
+      };
+
+      const invalidMapVariable: SessionVariable = {
+        ...validMapVariable,
+        value: JSON.stringify([1, 2, 3]) // Array instead of object
+      };
+
+      expect(validateSessionVariable(validMapVariable).isValid).toBe(true);
+      expect(validateSessionVariable(invalidMapVariable).isValid).toBe(false);
+    });
+  });
+
+  describe('Session Variable CRUD Operations', () => {
+    it('should create session variables with correct defaults', () => {
+      const variable = createSessionVariable('testVar');
+
+      expect(variable.id).toBeTruthy();
+      expect(variable.name).toBe('testVar');
+      expect(variable.type).toBe('String');
+      expect(variable.scope).toBe('Local');
+      expect(variable.value).toBe('');
+      expect(variable.createdAt).toBeInstanceOf(Date);
+      expect(variable.updatedAt).toBeInstanceOf(Date);
+    });
+
+    it('should create session variables with custom type and scope', () => {
+      const variable = createSessionVariable('testVar', 'Integer', 'Global');
+
+      expect(variable.type).toBe('Integer');
+      expect(variable.scope).toBe('Global');
+      expect(variable.value).toBe('0');
+    });
+
+    it('should update session variables correctly', () => {
+      const original = createSessionVariable('testVar', 'String', 'Local');
+      
+      // Add a small delay to ensure different timestamps
+      const updated = updateSessionVariable(original, {
+        name: 'updatedVar',
+        value: 'new value'
+      });
+
+      expect(updated.name).toBe('updatedVar');
+      expect(updated.value).toBe('new value');
+      expect(updated.type).toBe(original.type);
+      expect(updated.scope).toBe(original.scope);
+      expect(updated.updatedAt.getTime()).toBeGreaterThanOrEqual(original.updatedAt.getTime());
+    });
+
+    it('should handle type changes during updates', () => {
+      const stringVar = createSessionVariable('testVar', 'String', 'Local');
+      stringVar.value = '42';
+
+      const intVar = updateSessionVariable(stringVar, { type: 'Integer' });
+
+      expect(intVar.type).toBe('Integer');
+      expect(intVar.value).toBe('42'); // Should be re-serialized as Integer
     });
   });
 });

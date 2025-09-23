@@ -1,8 +1,10 @@
 <script lang="ts">
-	import type { FlowProperty } from '$lib/types';
-	import { validatePropertyValue } from '$lib/validation';
+	import type { FlowProperty, SessionVariable } from '$lib/types';
+	import { validatePropertyValue, validateSessionVariableValue } from '$lib/validation';
+	import MapEditor from './MapEditor.svelte';
+	import ObjectEditor from './ObjectEditor.svelte';
 
-	export let property: FlowProperty;
+	export let property: FlowProperty | SessionVariable;
 	export let value: string = '';
 	export let isOverridden: boolean = false;
 	export let isReadOnly: boolean = false;
@@ -12,13 +14,22 @@
 	export let allowEmpty: boolean = true;
 	export let onValidationChange: (isValid: boolean, error: string) => void = () => {};
 
+	// Modal state for complex types
+	let showMapEditor = false;
+	let showObjectEditor = false;
+
 	let inputElement: HTMLInputElement | HTMLSelectElement;
 	let isValid = true;
 	let internalError = '';
 
+	// Determine if this is a session variable or flow property
+	$: isSessionVariable = 'scope' in property;
+
 	// Handle value changes with validation
 	function handleValueChange(newValue: string) {
-		const validation = validatePropertyValue(newValue, property.type, allowEmpty);
+		const validation = isSessionVariable 
+			? validateSessionVariableValue(newValue, property.type as any, allowEmpty)
+			: validatePropertyValue(newValue, property.type as any, allowEmpty);
 		isValid = validation.isValid;
 		internalError = validation.error;
 		
@@ -32,7 +43,9 @@
 
 	// Reactive validation when value or property changes
 	$: {
-		const validation = validatePropertyValue(value, property.type, allowEmpty);
+		const validation = isSessionVariable 
+			? validateSessionVariableValue(value, property.type as any, allowEmpty)
+			: validatePropertyValue(value, property.type as any, allowEmpty);
 		isValid = validation.isValid;
 		internalError = validation.error;
 		
@@ -44,6 +57,38 @@
 		
 		// Notify parent of validation state change
 		onValidationChange(isValid, internalError);
+	}
+
+	// Handle Map editor save
+	function handleMapSave(event: CustomEvent<{ value: string }>) {
+		handleValueChange(event.detail.value);
+		showMapEditor = false;
+	}
+
+	// Handle Object editor save
+	function handleObjectSave(event: CustomEvent<{ value: string }>) {
+		handleValueChange(event.detail.value);
+		showObjectEditor = false;
+	}
+
+	// Get display value for complex types
+	function getDisplayValue(value: string, type: string): string {
+		if (!value.trim()) return '';
+		
+		try {
+			if (type === 'Map') {
+				const parsed = JSON.parse(value);
+				const entryCount = Object.keys(parsed).length;
+				return entryCount === 1 ? '1 entry' : `${entryCount} entries`;
+			} else if (type === 'Object') {
+				JSON.parse(value); // Validate it's valid JSON
+				return 'JSON object';
+			}
+		} catch {
+			return 'Invalid data';
+		}
+		
+		return value;
 	}
 
 	// Get input classes based on state
@@ -92,6 +137,67 @@
 			aria-describedby={validationError ? `${property.id}-error` : undefined}
 			aria-invalid={!isValid || showValidationError}
 		/>
+	{:else if property.type === 'Float'}
+		<!-- Float number input -->
+		<input
+			bind:this={inputElement}
+			type="number"
+			step="any"
+			bind:value={value}
+			on:input={(e) => handleValueChange(e.currentTarget.value)}
+			readonly={isReadOnly}
+			placeholder={isReadOnly ? '' : 'Enter decimal number...'}
+			class={inputClasses}
+			aria-label={`${property.name} (Float)`}
+			aria-describedby={validationError ? `${property.id}-error` : undefined}
+			aria-invalid={!isValid || showValidationError}
+		/>
+	{:else if property.type === 'Map'}
+		<!-- Map type with configure button -->
+		<div class="flex gap-2">
+			<input
+				type="text"
+				value={getDisplayValue(value, 'Map')}
+				readonly
+				placeholder="No entries"
+				class={`${inputClasses} flex-1 cursor-default`}
+				aria-label={`${property.name} (Map) - ${getDisplayValue(value, 'Map')}`}
+				aria-describedby={validationError ? `${property.id}-error` : undefined}
+				aria-invalid={!isValid || showValidationError}
+			/>
+			<button
+				type="button"
+				on:click={() => showMapEditor = true}
+				disabled={isReadOnly}
+				class="px-3 py-2 text-sm font-medium text-blue-600 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed"
+				aria-label="Configure Map"
+			>
+				Configure Map
+			</button>
+		</div>
+	{:else if property.type === 'Object'}
+		<!-- Object type with configure button -->
+		<div class="flex gap-2">
+			<input
+				type="text"
+				value={getDisplayValue(value, 'Object')}
+				readonly
+				placeholder="Empty object"
+				class={`${inputClasses} flex-1 cursor-default`}
+				aria-label={`${property.name} (Object) - ${getDisplayValue(value, 'Object')}`}
+				aria-describedby={validationError ? `${property.id}-error` : undefined}
+				aria-invalid={!isValid || showValidationError}
+			/>
+			<button
+				type="button"
+				on:click={() => showObjectEditor = true}
+				disabled={isReadOnly}
+				class="px-3 py-2 text-sm font-medium text-green-600 bg-green-50 border border-green-200 rounded-md hover:bg-green-100 focus:outline-none focus:ring-2 focus:ring-green-500 disabled:opacity-50 disabled:cursor-not-allowed"
+				aria-label="Configure Object"
+			>
+				Configure Object
+			</button>
+		</div>
 	{:else}
 		<!-- String text input -->
 		<input
@@ -152,4 +258,24 @@
 	<div class="mt-1 text-xs text-gray-500" role="note" aria-label="Property description">
 		{property.description}
 	</div>
+{/if}
+
+<!-- Map Editor Modal -->
+{#if showMapEditor}
+	<MapEditor
+		isOpen={showMapEditor}
+		initialValue={value}
+		on:save={handleMapSave}
+		on:cancel={() => showMapEditor = false}
+	/>
+{/if}
+
+<!-- Object Editor Modal -->
+{#if showObjectEditor}
+	<ObjectEditor
+		isOpen={showObjectEditor}
+		initialValue={value}
+		on:save={handleObjectSave}
+		on:cancel={() => showObjectEditor = false}
+	/>
 {/if}

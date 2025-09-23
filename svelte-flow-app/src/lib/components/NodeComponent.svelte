@@ -185,8 +185,19 @@
     <div class="w-full bg-white">
       {#each node.transitions as transition, index}
         <div class="flex items-center h-8 border-b border-gray-200 hover:bg-gray-50">
+          <!-- Transition type indicator -->
+          <div class="w-2 h-8 flex items-center justify-center">
+            {#if transition.type === 'Always'}
+              <div class="w-1 h-4 bg-green-500 rounded-full" title="Always"></div>
+            {:else if transition.type === 'Otherwise'}
+              <div class="w-1 h-4 bg-yellow-500 rounded-full" title="Otherwise"></div>
+            {:else if transition.type === 'Conditional'}
+              <div class="w-1 h-4 bg-blue-500 rounded-full" title="Conditional"></div>
+            {/if}
+          </div>
+          
           <!-- Transition label -->
-          <div class="flex-1 px-3 text-sm text-gray-700">
+          <div class="flex-1 px-2 text-sm text-gray-700">
             {transition.label || 'Untitled'}
           </div>
           

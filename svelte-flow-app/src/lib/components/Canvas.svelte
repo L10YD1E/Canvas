@@ -1,7 +1,7 @@
 <script lang="ts">
   import { createEventDispatcher, onMount } from 'svelte';
   import NodeComponent from './NodeComponent.svelte';
-  import type { Node, Edge, NodeType, Transition } from '$lib/types';
+  import type { Node, Edge, NodeType, Transition, Waypoint } from '$lib/types';
 
   export let nodes: Node[];
   export let edges: Edge[];

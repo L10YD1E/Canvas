@@ -27,17 +27,38 @@ export interface Node {
   managementInfo: ManagementInfoRow[];
   prompts: PromptRow[];
   propertyOverrides: PropertyOverride[];
+  functionConfig?: FunctionConfig; // Optional, only used by Lookup states
+}
+
+export type TransitionType = 'Always' | 'Otherwise' | 'Conditional';
+
+export type ConditionalOperator = 'equals' | 'not_equals' | 'greater_than' | 'less_than' | 'greater_equal' | 'less_equal' | 'contains' | 'not_contains' | 'is_empty' | 'is_not_empty';
+
+export interface ConditionalExpression {
+  id: string;
+  leftOperand: string; // Property or session variable reference
+  operator: ConditionalOperator;
+  rightOperand: string; // Value or another property/session variable reference
 }
 
 export interface Transition {
   id: string;
   label: string;
+  type: TransitionType;
   targetNodeId?: string; // undefined if not connected yet
+  condition?: ConditionalExpression; // Only used when type is 'Conditional'
+}
+
+export type ConditionType = 'Always' | 'Never' | 'Conditional';
+
+export interface ConditionExpression {
+  type: ConditionType;
+  conditionalExpression?: ConditionalExpression; // Only used when type is 'Conditional'
 }
 
 export interface ManagementInfoRow {
   id: string;
-  condition: string;
+  condition: string | ConditionExpression; // Support both legacy string and new conditional format
   event: string; // max 10 characters
   eventData: string;
 }
@@ -45,7 +66,7 @@ export interface ManagementInfoRow {
 export interface PromptRow {
   id: string;
   promptGroup: PromptGroup;
-  condition: string;
+  condition: string | ConditionExpression; // Support both legacy string and new conditional format
   prompt: string;
 }
 
@@ -86,7 +107,68 @@ export interface LegacyNode extends Omit<Node, 'propertyOverrides'> {
   propertyOverrides?: PropertyOverride[];
 }
 
-export type PropertyType = 'Integer' | 'String' | 'Boolean';
+export type PropertyType = 'Integer' | 'String' | 'Boolean' | 'Map' | 'Object';
+
+// Session Variable Types
+export type SessionVariableType = 'String' | 'Boolean' | 'Integer' | 'Float' | 'Map' | 'Object';
+export type SessionScope = 'Local' | 'Global';
+
+export interface SessionVariable {
+  id: string;
+  name: string;
+  type: SessionVariableType;
+  scope: SessionScope;
+  value: string; // Serialized representation
+  description?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+// Storage Interface for Session Variables
+export interface SessionStorage {
+  get(key: string, scope: SessionScope): Promise<string | null>;
+  set(key: string, value: string, scope: SessionScope): Promise<void>;
+  delete(key: string, scope: SessionScope): Promise<void>;
+  list(scope: SessionScope): Promise<SessionVariable[]>;
+}
+
+// Validation Structure for Session Variables
+export interface SessionVariableValidationResult {
+  isValid: boolean;
+  errors: string[];
+  warnings?: string[];
+}
+
+export interface SessionVariableValidationContext {
+  existingVariables: SessionVariable[];
+  allowedTypes: SessionVariableType[];
+  allowedScopes: SessionScope[];
+}
+
+// Function Configuration Types
+export interface FunctionPayloadParameter {
+  id: string;
+  name: string; // Parameter name for the function payload
+  variableReference: string; // Reference to session variable or flow property
+  variableType: 'sessionVariable' | 'flowProperty';
+}
+
+export interface FunctionConfig {
+  functionName: string;
+  payloadParameters: FunctionPayloadParameter[];
+}
+
+// Validation Types for Function Configuration
+export interface FunctionConfigValidationResult {
+  isValid: boolean;
+  errors: string[];
+  warnings?: string[];
+}
+
+export interface FunctionConfigValidationContext {
+  existingSessionVariables: SessionVariable[];
+  existingFlowProperties: FlowProperty[];
+}
 
 export interface FlowData {
   id: string;
@@ -94,4 +176,5 @@ export interface FlowData {
   nodes: Node[];
   edges: Edge[];
   flowProperties: FlowProperty[];
+  sessionVariables?: SessionVariable[]; // Optional for backward compatibility
 }

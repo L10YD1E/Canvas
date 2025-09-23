@@ -1,143 +1,242 @@
 /**
- * Example usage of the migration utility
- * This file demonstrates how to use the migration functions in practice
+ * Example usage of session variable migration functionality
+ * This file demonstrates how to use the migration system for session variables
  */
 
-import { migrateStatePropertiesToFlow, needsMigration, validateMigratedData } from './migration';
-import type { Node, FlowData } from './types';
+import type { FlowData, SessionVariable } from './types';
+import { 
+  migrateFlowDataForSessionVariables,
+  needsSessionVariableMigration,
+  validateCompleteFlowData,
+  migrateLegacySessionData
+} from './migration';
 
-/**
- * Example function showing how to migrate a complete flow
- */
-export function migrateFlow(flowData: FlowData): {
-  migratedFlow: FlowData;
-  migrationReport: {
-    propertiesFound: number;
-    propertiesMigrated: number;
-    overridesCreated: number;
-    validationErrors: string[];
-  };
-} {
-  // Check if migration is needed
-  if (!needsMigration(flowData.nodes)) {
-    console.log('Flow does not need migration - already using new property system');
-    return {
-      migratedFlow: flowData,
-      migrationReport: {
-        propertiesFound: 0,
-        propertiesMigrated: 0,
-        overridesCreated: 0,
-        validationErrors: []
-      }
-    };
-  }
-
-  console.log('Starting migration of flow:', flowData.name);
-
-  // Perform the migration
-  const migrationResult = migrateStatePropertiesToFlow(flowData.nodes);
-
-  // Create the new flow data structure
-  const migratedFlow: FlowData = {
-    ...flowData,
-    flowProperties: migrationResult.flowProperties,
-    nodes: migrationResult.updatedNodes
+// Example 1: Migrating a flow without session variables
+export function exampleBasicSessionVariableMigration() {
+  const flowWithoutSessionVariables = {
+    id: 'example-flow-1',
+    name: 'Example Flow Without Session Variables',
+    nodes: [],
+    edges: [],
+    flowProperties: []
+    // Missing sessionVariables field
   };
 
-  // Validate the migrated data
-  const validation = validateMigratedData(
-    migrationResult.flowProperties,
-    migrationResult.updatedNodes
-  );
+  console.log('Checking if migration is needed:', needsSessionVariableMigration(flowWithoutSessionVariables));
+  // Output: true
 
-  if (!validation.isValid) {
-    console.error('Migration validation failed:', validation.errors);
-    throw new Error(`Migration validation failed: ${validation.errors.join(', ')}`);
-  }
-
-  // Log migration results
-  console.log('Migration completed successfully:');
-  console.log(`- Properties found: ${migrationResult.migrationReport.propertiesFound}`);
-  console.log(`- Properties migrated: ${migrationResult.migrationReport.propertiesMigrated}`);
-  console.log(`- Overrides created: ${migrationResult.migrationReport.overridesCreated}`);
+  const migratedFlow = migrateFlowDataForSessionVariables(flowWithoutSessionVariables);
   
-  if (migrationResult.migrationReport.validationErrors.length > 0) {
-    console.warn('Migration warnings:');
-    migrationResult.migrationReport.validationErrors.forEach(error => {
-      console.warn(`- ${error}`);
-    });
-  }
+  console.log('After migration:', {
+    hasSessionVariables: Array.isArray(migratedFlow.sessionVariables),
+    sessionVariablesCount: migratedFlow.sessionVariables?.length || 0
+  });
+  // Output: { hasSessionVariables: true, sessionVariablesCount: 0 }
+
+  return migratedFlow;
+}
+
+// Example 2: Migrating session variables with missing dates
+export function exampleSessionVariableDateMigration() {
+  const flowWithIncompleteSessionVariables = {
+    id: 'example-flow-2',
+    name: 'Example Flow With Incomplete Session Variables',
+    nodes: [],
+    edges: [],
+    flowProperties: [],
+    sessionVariables: [
+      {
+        id: 'var1',
+        name: 'userName',
+        type: 'String',
+        scope: 'Local',
+        value: 'John Doe'
+        // Missing createdAt and updatedAt
+      },
+      {
+        id: 'var2',
+        name: 'sessionCount',
+        type: 'Integer',
+        scope: 'Global',
+        value: '5',
+        createdAt: '2023-01-01T00:00:00.000Z'
+        // Missing updatedAt
+      }
+    ]
+  };
+
+  console.log('Checking if migration is needed:', needsSessionVariableMigration(flowWithIncompleteSessionVariables));
+  // Output: true
+
+  const migratedFlow = migrateFlowDataForSessionVariables(flowWithIncompleteSessionVariables);
+  
+  console.log('After migration, all variables have dates:', 
+    migratedFlow.sessionVariables?.every(v => v.createdAt instanceof Date && v.updatedAt instanceof Date) || false
+  );
+  // Output: true
+
+  return migratedFlow;
+}
+
+// Example 3: Complete flow validation after migration
+export function exampleCompleteFlowValidation() {
+  const flowData: FlowData = {
+    id: 'example-flow-3',
+    name: 'Example Complete Flow',
+    nodes: [
+      {
+        id: 'node1',
+        type: 'ask',
+        x: 0,
+        y: 0,
+        selected: false,
+        transitions: [],
+        managementInfo: [],
+        prompts: [],
+        propertyOverrides: []
+      }
+    ],
+    edges: [],
+    flowProperties: [
+      {
+        id: 'prop1',
+        name: 'testProperty',
+        type: 'String',
+        defaultValue: 'default'
+      }
+    ],
+    sessionVariables: [
+      {
+        id: 'session1',
+        name: 'testSession',
+        type: 'String',
+        scope: 'Local',
+        value: 'test value',
+        createdAt: new Date(),
+        updatedAt: new Date()
+      }
+    ]
+  };
+
+  const validation = validateCompleteFlowData(flowData);
+  
+  console.log('Flow validation result:', {
+    isValid: validation.isValid,
+    errorCount: validation.errors.length,
+    errors: validation.errors
+  });
+
+  return validation;
+}
+
+// Example 4: Handling legacy session data patterns
+export function exampleLegacySessionDataMigration() {
+  const flowWithPotentialLegacyData = {
+    id: 'example-flow-4',
+    name: 'Example Flow With Potential Legacy Data',
+    nodes: [],
+    edges: [],
+    flowProperties: []
+    // This example shows the structure for future legacy patterns
+  };
+
+  const legacyMigration = migrateLegacySessionData(flowWithPotentialLegacyData);
+  
+  console.log('Legacy migration result:', {
+    legacyDataFound: legacyMigration.migrationReport.legacyDataFound,
+    variablesMigrated: legacyMigration.migrationReport.variablesMigrated,
+    validationErrors: legacyMigration.migrationReport.validationErrors,
+    sessionVariables: legacyMigration.sessionVariables
+  });
+
+  return legacyMigration;
+}
+
+// Example 5: Complex migration scenario
+export function exampleComplexMigrationScenario() {
+  const complexFlow = {
+    id: 'complex-example',
+    name: 'Complex Migration Example',
+    nodes: [],
+    edges: [],
+    flowProperties: [],
+    sessionVariables: [
+      {
+        id: 'valid-var',
+        name: 'validVariable',
+        type: 'String',
+        scope: 'Local',
+        value: 'valid value',
+        createdAt: new Date(),
+        updatedAt: new Date()
+      },
+      {
+        id: 'incomplete-var',
+        name: 'incompleteVariable',
+        type: 'Integer',
+        scope: 'Global',
+        value: '42'
+        // Missing dates - will be migrated
+      },
+      {
+        id: 'complex-var',
+        name: 'complexVariable',
+        type: 'Map',
+        scope: 'Local',
+        value: '{"key1": "value1", "key2": "value2"}',
+        createdAt: '2023-01-01T00:00:00.000Z' // String date - will be converted
+        // Missing updatedAt
+      }
+    ]
+  };
+
+  console.log('Initial migration check:', needsSessionVariableMigration(complexFlow));
+  
+  // Perform migration
+  const migratedFlow = migrateFlowDataForSessionVariables(complexFlow);
+  
+  // Validate the result
+  const validation = validateCompleteFlowData(migratedFlow);
+  
+  console.log('Complex migration results:', {
+    migrationNeeded: needsSessionVariableMigration(complexFlow),
+    postMigrationValid: validation.isValid,
+    sessionVariableCount: migratedFlow.sessionVariables?.length || 0,
+    allHaveDates: migratedFlow.sessionVariables?.every(v => 
+      v.createdAt instanceof Date && v.updatedAt instanceof Date
+    ) || false
+  });
 
   return {
+    originalFlow: complexFlow,
     migratedFlow,
-    migrationReport: migrationResult.migrationReport
+    validation
   };
 }
 
-/**
- * Example function showing how to handle migration in a flow editor context
- */
-export function handleFlowLoad(flowData: FlowData): FlowData {
-  try {
-    // Check if the flow needs migration
-    if (needsMigration(flowData.nodes)) {
-      console.log('Legacy flow detected, performing automatic migration...');
-      
-      // Create a backup of the original flow (in a real app, you might save this)
-      const backup = JSON.parse(JSON.stringify(flowData));
-      console.log('Original flow backed up');
+// Example usage function
+export function runMigrationExamples() {
+  console.log('=== Session Variable Migration Examples ===\n');
 
-      // Perform migration
-      const { migratedFlow, migrationReport } = migrateFlow(flowData);
+  console.log('1. Basic Migration:');
+  exampleBasicSessionVariableMigration();
+  console.log('');
 
-      // Show user-friendly migration summary
-      if (migrationReport.validationErrors.length > 0) {
-        console.warn('Migration completed with warnings. Please review your flow.');
-      } else {
-        console.log('Flow successfully migrated to new property system!');
-      }
+  console.log('2. Date Migration:');
+  exampleSessionVariableDateMigration();
+  console.log('');
 
-      return migratedFlow;
-    }
+  console.log('3. Complete Flow Validation:');
+  exampleCompleteFlowValidation();
+  console.log('');
 
-    // Flow is already using the new system
-    return flowData;
-  } catch (error) {
-    console.error('Failed to migrate flow:', error);
-    throw new Error('Flow migration failed. Please check your flow data and try again.');
-  }
-}
+  console.log('4. Legacy Data Migration:');
+  exampleLegacySessionDataMigration();
+  console.log('');
 
-/**
- * Example of how to handle migration errors gracefully
- */
-export function safeFlowMigration(flowData: FlowData): {
-  success: boolean;
-  migratedFlow?: FlowData;
-  error?: string;
-  warnings?: string[];
-} {
-  try {
-    if (!needsMigration(flowData.nodes)) {
-      return {
-        success: true,
-        migratedFlow: flowData
-      };
-    }
+  console.log('5. Complex Migration Scenario:');
+  exampleComplexMigrationScenario();
+  console.log('');
 
-    const { migratedFlow, migrationReport } = migrateFlow(flowData);
-
-    return {
-      success: true,
-      migratedFlow,
-      warnings: migrationReport.validationErrors.length > 0 
-        ? migrationReport.validationErrors 
-        : undefined
-    };
-  } catch (error) {
-    return {
-      success: false,
-      error: error instanceof Error ? error.message : 'Unknown migration error'
-    };
-  }
+  console.log('=== Examples Complete ===');
 }

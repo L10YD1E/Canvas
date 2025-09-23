@@ -3,11 +3,19 @@
 	import NodePalette from './NodePalette.svelte';
 	import DataDictionary from './DataDictionary.svelte';
 	import PropertyOverrides from './PropertyOverrides.svelte';
+	import FunctionConfiguration from './FunctionConfiguration.svelte';
+	import ConditionalTransitionEditor from './ConditionalTransitionEditor.svelte';
+	import ConditionEditor from './ConditionEditor.svelte';
+	import CompactConditionEditor from './CompactConditionEditor.svelte';
 	import type {
 		Node,
 		Edge,
 		NodeType,
 		Transition,
+		TransitionType,
+		ConditionalExpression,
+		ConditionExpression,
+		ConditionType,
 		ManagementInfoRow,
 		PromptRow,
 		PromptGroup,
@@ -15,14 +23,22 @@
 		FlowProperty,
 		PropertyOverride,
 		PropertyType,
-		FlowData
+		FlowData,
+		SessionVariable,
+		FunctionConfig
 	} from '$lib/types';
 	import { validatePropertyOverrides } from '$lib/validation';
-	import { migrateStatePropertiesToFlow, needsMigration, validateMigratedData } from '$lib/migration';
+	import {
+		migrateStatePropertiesToFlow,
+		needsMigration,
+		validateMigratedData
+	} from '$lib/migration';
+	import { onMount } from 'svelte';
 
 	let nodes: Node[] = [];
 	let edges: Edge[] = [];
 	let flowProperties: FlowProperty[] = [];
+	let sessionVariables: SessionVariable[] = [];
 	let selectedNodeType: NodeType = 'ask';
 	let draggedNodeType: NodeType | null = null;
 	let isConnecting = false;
@@ -33,17 +49,18 @@
 	let editForm = {
 		name: '',
 		description: '',
-		transitions: [] as { id: string; label: string }[],
+		transitions: [] as Transition[],
 		managementInfo: [] as ManagementInfoRow[],
 		prompts: [] as PromptRow[],
-		propertyOverrides: [] as PropertyOverride[]
+		propertyOverrides: [] as PropertyOverride[],
+		functionConfig: { functionName: '', payloadParameters: [] } as FunctionConfig
 	};
 	let activeTab = 'info';
 	let editingPaneHeight = 320; // Default height in pixels
 	let isResizing = false;
 	let showDeleteConfirm = false;
 	let nodeToDelete: string | null = null;
-	
+
 	// Validation state
 	let hasValidationErrors = false;
 	let validationErrors: string[] = [];
@@ -56,6 +73,7 @@
 	let saveError: string | null = null;
 	let loadError: string | null = null;
 	let saveSuccess = false;
+	let autoSaveEnabled = true;
 	let migrationBackup: FlowData | null = null;
 	let showMigrationDialog = false;
 	let migrationReport: {
@@ -70,19 +88,29 @@
 		isActive: false
 	};
 
+	// Handle main tab switching
+	function switchToTab(tab: 'canvas' | 'dataDictionary') {
+		// Close editing pane when switching away from canvas
+		if (tab !== 'canvas' && editingNode) {
+			selectedNodeId = null;
+			editingNode = null;
+		}
+		activeMainTab = tab;
+	}
+
 	// Handle keyboard navigation for main tabs
 	function handleMainTabKeydown(event: KeyboardEvent) {
 		switch (event.key) {
 			case 'ArrowLeft':
 				event.preventDefault();
 				if (activeMainTab === 'dataDictionary') {
-					activeMainTab = 'canvas';
+					switchToTab('canvas');
 				}
 				break;
 			case 'ArrowRight':
 				event.preventDefault();
 				if (activeMainTab === 'canvas') {
-					activeMainTab = 'dataDictionary';
+					switchToTab('dataDictionary');
 				}
 				break;
 		}
@@ -112,6 +140,7 @@
 				const newTransition: Transition = {
 					id: `transition-${Date.now()}`,
 					label: `Transition ${node.transitions.length + 1}`,
+					type: 'Always',
 					targetNodeId: undefined
 				};
 				return {
@@ -135,13 +164,13 @@
 			// Populate the edit form
 			editForm.name = node.name || '';
 			editForm.description = node.description || '';
-			editForm.transitions = node.transitions.map((t) => ({
-				id: t.id,
-				label: t.label
-			}));
+			editForm.transitions = node.transitions.map((t) => ({ ...t }));
 			editForm.managementInfo = [...(node.managementInfo || [])];
 			editForm.prompts = [...(node.prompts || [])];
 			editForm.propertyOverrides = [...(node.propertyOverrides || [])];
+			editForm.functionConfig = node.functionConfig ? 
+				{ ...node.functionConfig, payloadParameters: [...node.functionConfig.payloadParameters] } : 
+				{ functionName: '', payloadParameters: [] };
 		}
 	}
 
@@ -167,7 +196,12 @@
 	}
 
 	function handleEdgeReconnect(
-		event: CustomEvent<{ edgeId: string; end: 'from' | 'to'; newNodeId: string; newAnchor?: string }>
+		event: CustomEvent<{
+			edgeId: string;
+			end: 'from' | 'to';
+			newNodeId: string;
+			newAnchor?: string;
+		}>
 	) {
 		const { edgeId, end, newNodeId, newAnchor } = event.detail;
 
@@ -177,12 +211,12 @@
 					...edge,
 					[end]: newNodeId
 				};
-				
+
 				// Update anchor if provided and it's the 'to' end
 				if (end === 'to' && newAnchor) {
 					updatedEdge.toAnchor = newAnchor as 'top' | 'right' | 'bottom' | 'left' | 'center';
 				}
-				
+
 				return updatedEdge;
 			}
 			return edge;
@@ -190,7 +224,12 @@
 	}
 
 	function handleCreateConnection(
-		event: CustomEvent<{ fromNodeId: string; toNodeId: string; transitionId: string; toAnchor?: string }>
+		event: CustomEvent<{
+			fromNodeId: string;
+			toNodeId: string;
+			transitionId: string;
+			toAnchor?: string;
+		}>
 	) {
 		const { fromNodeId, toNodeId, transitionId, toAnchor } = event.detail;
 
@@ -213,7 +252,7 @@
 			from: fromNodeId,
 			to: toNodeId,
 			transitionId: transitionId,
-			toAnchor: toAnchor as 'top' | 'right' | 'bottom' | 'left' | 'center' || 'center'
+			toAnchor: (toAnchor as 'top' | 'right' | 'bottom' | 'left' | 'center') || 'center'
 		};
 		edges = [...edges, newEdge];
 	}
@@ -247,11 +286,11 @@
 
 		// Validate property overrides before saving
 		const overridesToValidate = editForm.propertyOverrides
-			.filter(o => o.isOverridden)
-			.map(o => ({ propertyId: o.propertyId, value: o.value }));
+			.filter((o) => o.isOverridden)
+			.map((o) => ({ propertyId: o.propertyId, value: o.value }));
 
 		const validation = validatePropertyOverrides(overridesToValidate, flowProperties);
-		
+
 		if (!validation.isValid) {
 			hasValidationErrors = true;
 			validationErrors = Object.values(validation.errors);
@@ -265,18 +304,22 @@
 		// Update the node
 		nodes = nodes.map((node) => {
 			if (node.id === editingNode!.id) {
-				return {
+				const updatedNode = {
 					...node,
 					name: editForm.name.trim() || undefined,
 					description: editForm.description.trim() || undefined,
-					transitions: node.transitions.map((transition) => {
-						const editTransition = editForm.transitions.find((t) => t.id === transition.id);
-						return editTransition ? { ...transition, label: editTransition.label } : transition;
-					}),
+					transitions: editForm.transitions,
 					managementInfo: editForm.managementInfo,
 					prompts: editForm.prompts,
 					propertyOverrides: editForm.propertyOverrides
 				};
+
+				// Add function configuration for Lookup states
+				if (node.type === 'lookup') {
+					updatedNode.functionConfig = editForm.functionConfig;
+				}
+
+				return updatedNode;
 			}
 			return node;
 		});
@@ -290,7 +333,12 @@
 		selectedNodeId = null;
 		editingNode = null;
 		editForm.name = '';
+		editForm.description = '';
 		editForm.transitions = [];
+		editForm.managementInfo = [];
+		editForm.prompts = [];
+		editForm.propertyOverrides = [];
+		editForm.functionConfig = { functionName: '', payloadParameters: [] };
 	}
 
 	function handleCanvasClickWrapper() {
@@ -339,7 +387,7 @@
 			...editForm.managementInfo,
 			{
 				id: `mi-${Date.now()}`,
-				condition: '',
+				condition: { type: 'Always' } as ConditionExpression,
 				event: '',
 				eventData: ''
 			}
@@ -363,7 +411,7 @@
 			{
 				id: `prompt-${Date.now()}`,
 				promptGroup: defaultGroup,
-				condition: '',
+				condition: { type: 'Always' } as ConditionExpression,
 				prompt: ''
 			}
 		];
@@ -388,7 +436,12 @@
 	}
 
 	// Flow-level property management functions
-	function createFlowProperty(name: string, type: PropertyType, defaultValue: string, description?: string): FlowProperty {
+	function createFlowProperty(
+		name: string,
+		type: PropertyType,
+		defaultValue: string,
+		description?: string
+	): FlowProperty {
 		return {
 			id: `prop-${Date.now()}-${Math.random().toString(36).substring(2, 11)}`,
 			name,
@@ -400,20 +453,19 @@
 
 	function deleteFlowProperty(propertyId: string) {
 		// Remove the property from flowProperties
-		flowProperties = flowProperties.filter(prop => prop.id !== propertyId);
-		
+		flowProperties = flowProperties.filter((prop) => prop.id !== propertyId);
+
 		// Remove property overrides from all nodes
-		nodes = nodes.map(node => ({
+		nodes = nodes.map((node) => ({
 			...node,
-			propertyOverrides: node.propertyOverrides?.filter(override => 
-				override.propertyId !== propertyId
-			) || []
+			propertyOverrides:
+				node.propertyOverrides?.filter((override) => override.propertyId !== propertyId) || []
 		}));
 
 		// Update editForm if currently editing a node
 		if (editingNode) {
-			editForm.propertyOverrides = editForm.propertyOverrides.filter(override => 
-				override.propertyId !== propertyId
+			editForm.propertyOverrides = editForm.propertyOverrides.filter(
+				(override) => override.propertyId !== propertyId
 			);
 		}
 	}
@@ -422,8 +474,45 @@
 		flowProperties = event.detail.properties;
 	}
 
+	function handleSessionVariablesChange(event: CustomEvent<{ variables: SessionVariable[] }>) {
+		sessionVariables = event.detail.variables;
+	}
+
 	function handlePropertyDelete(event: CustomEvent<{ propertyId: string }>) {
 		deleteFlowProperty(event.detail.propertyId);
+	}
+
+	// Transition handlers
+	function handleTransitionTypeChange(transition: Transition) {
+		if (transition.type === 'Conditional' && !transition.condition) {
+			// Create a new condition when switching to conditional
+			transition.condition = {
+				id: `condition-${Date.now()}-${Math.random().toString(36).substring(2, 11)}`,
+				leftOperand: '',
+				operator: 'equals',
+				rightOperand: ''
+			};
+		} else if (transition.type !== 'Conditional') {
+			// Remove condition when switching away from conditional
+			delete transition.condition;
+		}
+		// Trigger reactivity
+		editForm.transitions = [...editForm.transitions];
+	}
+
+	function handleConditionChange(transition: Transition) {
+		// Trigger reactivity when condition changes
+		editForm.transitions = [...editForm.transitions];
+	}
+
+	function handleManagementConditionChange(managementInfo: ManagementInfoRow) {
+		// Trigger reactivity when management condition changes
+		editForm.managementInfo = [...editForm.managementInfo];
+	}
+
+	function handlePromptConditionChange(prompt: PromptRow) {
+		// Trigger reactivity when prompt condition changes
+		editForm.prompts = [...editForm.prompts];
 	}
 
 	// Flow persistence functions
@@ -433,8 +522,63 @@
 			name: flowName,
 			nodes,
 			edges,
-			flowProperties
+			flowProperties,
+			sessionVariables
 		};
+	}
+
+	// Auto-save to localStorage
+	function saveToLocalStorage(): void {
+		if (!autoSaveEnabled) return;
+
+		try {
+			const flowData = generateFlowData();
+			localStorage.setItem('flowEditor_autoSave', JSON.stringify(flowData));
+			localStorage.setItem('flowEditor_lastSaved', new Date().toISOString());
+		} catch (error) {
+			console.warn('Failed to auto-save to localStorage:', error);
+		}
+	}
+
+	// Load from localStorage
+	function loadFromLocalStorage(): boolean {
+		try {
+			const savedData = localStorage.getItem('flowEditor_autoSave');
+			if (!savedData) return false;
+
+			const flowData = JSON.parse(savedData);
+
+			// Process session variables to convert date strings back to Date objects
+			const processedSessionVariables = (flowData.sessionVariables || []).map((sv: any) => {
+				const createdAt = sv.createdAt ? new Date(sv.createdAt) : new Date();
+				const updatedAt = sv.updatedAt ? new Date(sv.updatedAt) : new Date();
+
+				return {
+					...sv,
+					createdAt: isNaN(createdAt.getTime()) ? new Date() : createdAt,
+					updatedAt: isNaN(updatedAt.getTime()) ? new Date() : updatedAt
+				};
+			});
+
+			// Load the data
+			flowId = flowData.id || `flow-${Date.now()}`;
+			flowName = flowData.name || 'Untitled Flow';
+			nodes = flowData.nodes || [];
+			edges = flowData.edges || [];
+			flowProperties = flowData.flowProperties || [];
+			sessionVariables = processedSessionVariables;
+
+			return true;
+		} catch (error) {
+			console.warn('Failed to load from localStorage:', error);
+			return false;
+		}
+	}
+
+	// Clear localStorage
+	function clearLocalStorage(): void {
+		localStorage.removeItem('flowEditor_autoSave');
+		localStorage.removeItem('flowEditor_lastSaved');
 	}
 
 	async function saveFlow(): Promise<void> {
@@ -447,7 +591,7 @@
 
 			const flowData = generateFlowData();
 			const jsonData = JSON.stringify(flowData, null, 2);
-			
+
 			// Create a blob and download link
 			const blob = new Blob([jsonData], { type: 'application/json' });
 			const url = URL.createObjectURL(blob);
@@ -464,7 +608,6 @@
 			setTimeout(() => {
 				saveSuccess = false;
 			}, 3000);
-
 		} catch (error) {
 			console.error('Error saving flow:', error);
 			saveError = error instanceof Error ? error.message : 'Unknown error occurred while saving';
@@ -504,7 +647,6 @@
 				// Load new format directly
 				await loadNewFormat(data);
 			}
-
 		} catch (error) {
 			console.error('Error loading flow:', error);
 			loadError = error instanceof Error ? error.message : 'Unknown error occurred while loading';
@@ -539,7 +681,7 @@
 			};
 
 			// Small delay to show progress
-			await new Promise(resolve => setTimeout(resolve, 200));
+			await new Promise((resolve) => setTimeout(resolve, 200));
 
 			// Perform migration
 			migrationProgress = {
@@ -559,8 +701,11 @@
 			};
 
 			// Validate migrated data
-			const validation = validateMigratedData(migrationResult.flowProperties, migrationResult.updatedNodes);
-			
+			const validation = validateMigratedData(
+				migrationResult.flowProperties,
+				migrationResult.updatedNodes
+			);
+
 			if (!validation.isValid) {
 				throw new Error(`Migration validation failed: ${validation.errors.join(', ')}`);
 			}
@@ -577,11 +722,24 @@
 				isActive: true
 			};
 
+			// Process session variables to convert date strings back to Date objects
+			const processedSessionVariables = (data.sessionVariables || []).map((sv: any) => {
+				const createdAt = sv.createdAt ? new Date(sv.createdAt) : new Date();
+				const updatedAt = sv.updatedAt ? new Date(sv.updatedAt) : new Date();
+
+				return {
+					...sv,
+					createdAt: isNaN(createdAt.getTime()) ? new Date() : createdAt,
+					updatedAt: isNaN(updatedAt.getTime()) ? new Date() : updatedAt
+				};
+			});
+
 			flowId = data.id || `flow-${Date.now()}`;
 			flowName = data.name || 'Migrated Flow';
 			nodes = migrationResult.updatedNodes;
 			edges = data.edges || [];
 			flowProperties = migrationResult.flowProperties;
+			sessionVariables = processedSessionVariables;
 
 			// Reset editing state
 			selectedNodeId = null;
@@ -593,7 +751,6 @@
 				progress: 100,
 				isActive: false
 			};
-
 		} catch (error) {
 			console.error('Migration failed:', error);
 			migrationProgress = {
@@ -601,7 +758,9 @@
 				progress: 0,
 				isActive: false
 			};
-			throw new Error(`Migration failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
+			throw new Error(
+				`Migration failed: ${error instanceof Error ? error.message : 'Unknown error'}`
+			);
 		}
 	}
 
@@ -621,12 +780,25 @@
 			}
 		}
 
+		// Process session variables to convert date strings back to Date objects
+		const processedSessionVariables = (data.sessionVariables || []).map((sv: any) => {
+			const createdAt = sv.createdAt ? new Date(sv.createdAt) : new Date();
+			const updatedAt = sv.updatedAt ? new Date(sv.updatedAt) : new Date();
+
+			return {
+				...sv,
+				createdAt: isNaN(createdAt.getTime()) ? new Date() : createdAt,
+				updatedAt: isNaN(updatedAt.getTime()) ? new Date() : updatedAt
+			};
+		});
+
 		// Load the data
 		flowId = data.id || `flow-${Date.now()}`;
 		flowName = data.name || 'Untitled Flow';
 		nodes = data.nodes;
 		edges = data.edges;
 		flowProperties = data.flowProperties || [];
+		sessionVariables = processedSessionVariables;
 
 		// Reset editing state
 		selectedNodeId = null;
@@ -664,7 +836,25 @@
 		migrationBackup = null;
 	}
 
+	// Load saved data on component mount
+	onMount(() => {
+		loadFromLocalStorage();
+	});
 
+	// Auto-save when data changes (debounced)
+	let autoSaveTimeout: number;
+	$: if (
+		autoSaveEnabled &&
+		(nodes.length > 0 ||
+			edges.length > 0 ||
+			flowProperties.length > 0 ||
+			sessionVariables.length > 0)
+	) {
+		clearTimeout(autoSaveTimeout);
+		autoSaveTimeout = setTimeout(() => {
+			saveToLocalStorage();
+		}, 1000); // Save 1 second after last change
+	}
 
 	// Resize functionality
 	function handleResizeStart(event: MouseEvent) {
@@ -757,64 +947,104 @@
 					type="text"
 					bind:value={flowName}
 					placeholder="Flow Name"
-					class="text-lg font-semibold bg-transparent border-none focus:outline-none focus:ring-2 focus:ring-blue-500 rounded px-2 py-1"
+					class="rounded border-none bg-transparent px-2 py-1 text-lg font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500"
 				/>
 				{#if saveError}
-					<div class="flex items-center gap-2 rounded-md bg-red-50 border border-red-200 px-3 py-2" role="alert" aria-live="polite">
-						<svg class="h-4 w-4 text-red-400 flex-shrink-0" fill="currentColor" viewBox="0 0 20 20">
-							<path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clip-rule="evenodd" />
+					<div
+						class="flex items-center gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2"
+						role="alert"
+						aria-live="polite"
+					>
+						<svg class="h-4 w-4 flex-shrink-0 text-red-400" fill="currentColor" viewBox="0 0 20 20">
+							<path
+								fill-rule="evenodd"
+								d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z"
+								clip-rule="evenodd"
+							/>
 						</svg>
 						<div>
 							<span class="text-sm font-medium text-red-800">Save Failed</span>
 							<p class="text-sm text-red-700">{saveError}</p>
 						</div>
 						<button
-							class="ml-auto text-red-400 hover:text-red-600 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-1 rounded"
-							on:click={() => saveError = null}
+							class="ml-auto rounded text-red-400 hover:text-red-600 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-1"
+							on:click={() => (saveError = null)}
 							aria-label="Dismiss error"
 						>
 							<svg class="h-4 w-4" fill="currentColor" viewBox="0 0 20 20">
-								<path fill-rule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd" />
+								<path
+									fill-rule="evenodd"
+									d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z"
+									clip-rule="evenodd"
+								/>
 							</svg>
 						</button>
 					</div>
 				{/if}
 				{#if loadError}
-					<div class="flex items-center gap-2 rounded-md bg-red-50 border border-red-200 px-3 py-2" role="alert" aria-live="polite">
-						<svg class="h-4 w-4 text-red-400 flex-shrink-0" fill="currentColor" viewBox="0 0 20 20">
-							<path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clip-rule="evenodd" />
+					<div
+						class="flex items-center gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2"
+						role="alert"
+						aria-live="polite"
+					>
+						<svg class="h-4 w-4 flex-shrink-0 text-red-400" fill="currentColor" viewBox="0 0 20 20">
+							<path
+								fill-rule="evenodd"
+								d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z"
+								clip-rule="evenodd"
+							/>
 						</svg>
 						<div>
 							<span class="text-sm font-medium text-red-800">Load Failed</span>
 							<p class="text-sm text-red-700">{loadError}</p>
 						</div>
 						<button
-							class="ml-auto text-red-400 hover:text-red-600 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-1 rounded"
-							on:click={() => loadError = null}
+							class="ml-auto rounded text-red-400 hover:text-red-600 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-1"
+							on:click={() => (loadError = null)}
 							aria-label="Dismiss error"
 						>
 							<svg class="h-4 w-4" fill="currentColor" viewBox="0 0 20 20">
-								<path fill-rule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd" />
+								<path
+									fill-rule="evenodd"
+									d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z"
+									clip-rule="evenodd"
+								/>
 							</svg>
 						</button>
 					</div>
 				{/if}
 				{#if saveSuccess}
-					<div class="flex items-center gap-2 rounded-md bg-green-50 border border-green-200 px-3 py-2" role="alert" aria-live="polite">
-						<svg class="h-4 w-4 text-green-400 flex-shrink-0" fill="currentColor" viewBox="0 0 20 20">
-							<path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd" />
+					<div
+						class="flex items-center gap-2 rounded-md border border-green-200 bg-green-50 px-3 py-2"
+						role="alert"
+						aria-live="polite"
+					>
+						<svg
+							class="h-4 w-4 flex-shrink-0 text-green-400"
+							fill="currentColor"
+							viewBox="0 0 20 20"
+						>
+							<path
+								fill-rule="evenodd"
+								d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z"
+								clip-rule="evenodd"
+							/>
 						</svg>
 						<div>
 							<span class="text-sm font-medium text-green-800">Flow Saved Successfully</span>
 							<p class="text-sm text-green-700">Your flow has been downloaded to your computer.</p>
 						</div>
 						<button
-							class="ml-auto text-green-400 hover:text-green-600 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-1 rounded"
-							on:click={() => saveSuccess = false}
+							class="ml-auto rounded text-green-400 hover:text-green-600 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-1"
+							on:click={() => (saveSuccess = false)}
 							aria-label="Dismiss success message"
 						>
 							<svg class="h-4 w-4" fill="currentColor" viewBox="0 0 20 20">
-								<path fill-rule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd" />
+								<path
+									fill-rule="evenodd"
+									d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z"
+									clip-rule="evenodd"
+								/>
 							</svg>
 						</button>
 					</div>
@@ -843,17 +1073,44 @@
 				>
 					{isSaving ? 'Saving...' : 'Save Flow'}
 				</button>
+				<button
+					class="rounded px-3 py-1 text-sm text-white transition-colors"
+					class:bg-green-500={autoSaveEnabled}
+					class:hover:bg-green-600={autoSaveEnabled}
+					class:bg-gray-500={!autoSaveEnabled}
+					class:hover:bg-gray-600={!autoSaveEnabled}
+					on:click={() => (autoSaveEnabled = !autoSaveEnabled)}
+					title={autoSaveEnabled ? 'Auto-save enabled' : 'Auto-save disabled'}
+				>
+					{autoSaveEnabled ? '💾 Auto' : '💾 Off'}
+				</button>
+				<button
+					class="rounded bg-red-500 px-3 py-1 text-sm text-white transition-colors hover:bg-red-600"
+					on:click={() => {
+						if (confirm('Clear all data and start fresh? This cannot be undone.')) {
+							nodes = [];
+							edges = [];
+							flowProperties = [];
+							sessionVariables = [];
+							flowName = 'Untitled Flow';
+							clearLocalStorage();
+						}
+					}}
+					title="Clear all data"
+				>
+					Clear
+				</button>
 			</div>
 		</div>
 
 		<!-- Main Tabs -->
-		<div class="flex border-b border-gray-300 bg-white overflow-x-auto">
+		<div class="flex overflow-x-auto border-b border-gray-300 bg-white">
 			<button
-				class="border-b-2 px-4 py-3 text-sm font-medium transition-colors whitespace-nowrap flex-shrink-0 sm:px-6 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2
+				class="flex-shrink-0 whitespace-nowrap border-b-2 px-4 py-3 text-sm font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 sm:px-6
 				{activeMainTab === 'canvas'
-					? 'border-blue-500 text-blue-600 bg-blue-50'
-					: 'border-transparent text-gray-500 hover:text-gray-700 hover:bg-gray-50'}"
-				on:click={() => (activeMainTab = 'canvas')}
+					? 'border-blue-500 bg-blue-50 text-blue-600'
+					: 'border-transparent text-gray-500 hover:bg-gray-50 hover:text-gray-700'}"
+				on:click={() => switchToTab('canvas')}
 				on:keydown={handleMainTabKeydown}
 				role="tab"
 				aria-selected={activeMainTab === 'canvas'}
@@ -863,17 +1120,21 @@
 			>
 				<span class="flex items-center gap-2">
 					<svg class="h-4 w-4" fill="currentColor" viewBox="0 0 20 20">
-						<path fill-rule="evenodd" d="M3 4a1 1 0 011-1h12a1 1 0 011 1v2a1 1 0 01-1 1H4a1 1 0 01-1-1V4zm0 4a1 1 0 011-1h6a1 1 0 011 1v6a1 1 0 01-1 1H4a1 1 0 01-1-1V8zm8 0a1 1 0 011-1h4a1 1 0 011 1v2a1 1 0 01-1 1h-4a1 1 0 01-1-1V8zm0 4a1 1 0 011-1h4a1 1 0 011 1v2a1 1 0 01-1 1h-4a1 1 0 01-1-1v-2z" clip-rule="evenodd" />
+						<path
+							fill-rule="evenodd"
+							d="M3 4a1 1 0 011-1h12a1 1 0 011 1v2a1 1 0 01-1 1H4a1 1 0 01-1-1V4zm0 4a1 1 0 011-1h6a1 1 0 011 1v6a1 1 0 01-1 1H4a1 1 0 01-1-1V8zm8 0a1 1 0 011-1h4a1 1 0 011 1v2a1 1 0 01-1 1h-4a1 1 0 01-1-1V8zm0 4a1 1 0 011-1h4a1 1 0 011 1v2a1 1 0 01-1 1h-4a1 1 0 01-1-1v-2z"
+							clip-rule="evenodd"
+						/>
 					</svg>
 					Canvas
 				</span>
 			</button>
 			<button
-				class="border-b-2 px-4 py-3 text-sm font-medium transition-colors whitespace-nowrap flex-shrink-0 sm:px-6 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2
+				class="flex-shrink-0 whitespace-nowrap border-b-2 px-4 py-3 text-sm font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 sm:px-6
 				{activeMainTab === 'dataDictionary'
-					? 'border-blue-500 text-blue-600 bg-blue-50'
-					: 'border-transparent text-gray-500 hover:text-gray-700 hover:bg-gray-50'}"
-				on:click={() => (activeMainTab = 'dataDictionary')}
+					? 'border-blue-500 bg-blue-50 text-blue-600'
+					: 'border-transparent text-gray-500 hover:bg-gray-50 hover:text-gray-700'}"
+				on:click={() => switchToTab('dataDictionary')}
 				on:keydown={handleMainTabKeydown}
 				role="tab"
 				aria-selected={activeMainTab === 'dataDictionary'}
@@ -883,7 +1144,11 @@
 			>
 				<span class="flex items-center gap-2">
 					<svg class="h-4 w-4" fill="currentColor" viewBox="0 0 20 20">
-						<path fill-rule="evenodd" d="M3 4a1 1 0 011-1h12a1 1 0 011 1v2a1 1 0 01-1 1H4a1 1 0 01-1-1V4zm0 4a1 1 0 011-1h12a1 1 0 011 1v6a1 1 0 01-1 1H4a1 1 0 01-1-1V8z" clip-rule="evenodd" />
+						<path
+							fill-rule="evenodd"
+							d="M3 4a1 1 0 011-1h12a1 1 0 011 1v2a1 1 0 01-1 1H4a1 1 0 01-1-1V4zm0 4a1 1 0 011-1h12a1 1 0 011 1v6a1 1 0 01-1 1H4a1 1 0 01-1-1V8z"
+							clip-rule="evenodd"
+						/>
 					</svg>
 					Data Dictionary
 				</span>
@@ -895,35 +1160,42 @@
 			{#if activeMainTab === 'canvas'}
 				<div id="canvas-panel" role="tabpanel" aria-labelledby="canvas-tab" class="h-full">
 					<Canvas
-					{nodes}
-					{edges}
-					{draggedNodeType}
-					{isConnecting}
-					{connectionStart}
-					{selectedNodeId}
-					on:nodeDrop={handleNodeDrop}
-					on:nodeSelect={handleNodeSelect}
-					on:nodeMove={handleNodeMove}
-					on:addTransition={handleAddTransition}
-					on:edgeReconnect={handleEdgeReconnect}
-					on:createConnection={handleCreateConnection}
-					on:deleteEdge={handleDeleteEdge}
-					on:updateEdgeLabel={handleUpdateEdgeLabel}
-					on:deleteNode={handleDeleteNode}
-					on:addWaypoint={handleAddWaypoint}
-					on:moveWaypoint={handleMoveWaypoint}
-					on:removeWaypoint={handleRemoveWaypoint}
-					on:canvasClick={handleCanvasClickWrapper}
-				/>
+						{nodes}
+						{edges}
+						{draggedNodeType}
+						{isConnecting}
+						{connectionStart}
+						{selectedNodeId}
+						on:nodeDrop={handleNodeDrop}
+						on:nodeSelect={handleNodeSelect}
+						on:nodeMove={handleNodeMove}
+						on:addTransition={handleAddTransition}
+						on:edgeReconnect={handleEdgeReconnect}
+						on:createConnection={handleCreateConnection}
+						on:deleteEdge={handleDeleteEdge}
+						on:updateEdgeLabel={handleUpdateEdgeLabel}
+						on:deleteNode={handleDeleteNode}
+						on:addWaypoint={handleAddWaypoint}
+						on:moveWaypoint={handleMoveWaypoint}
+						on:removeWaypoint={handleRemoveWaypoint}
+						on:canvasClick={handleCanvasClickWrapper}
+					/>
 				</div>
 			{:else if activeMainTab === 'dataDictionary'}
-				<div id="data-dictionary-panel" role="tabpanel" aria-labelledby="data-dictionary-tab" class="h-full">
+				<div
+					id="data-dictionary-panel"
+					role="tabpanel"
+					aria-labelledby="data-dictionary-tab"
+					class="h-full"
+				>
 					<DataDictionary
-					{flowProperties}
-					{nodes}
-					on:propertiesChange={handlePropertiesChange}
-					on:propertyDelete={handlePropertyDelete}
-				/>
+						{flowProperties}
+						{nodes}
+						{sessionVariables}
+						on:propertiesChange={handlePropertiesChange}
+						on:propertyDelete={handlePropertyDelete}
+						on:sessionVariablesChange={handleSessionVariablesChange}
+					/>
 				</div>
 			{/if}
 		</div>
@@ -935,14 +1207,15 @@
 				style="height: {editingPaneHeight}px;"
 			>
 				<!-- Resize Handle -->
-				<div
-					class="absolute left-0 right-0 top-0 z-10 h-1 cursor-ns-resize bg-gray-400 transition-colors hover:bg-blue-500"
+				<button
+					class="absolute left-0 right-0 top-0 z-10 h-1 cursor-ns-resize border-0 bg-gray-400 p-0 transition-colors hover:bg-blue-500"
 					on:mousedown={handleResizeStart}
 					title="Drag to resize"
 					role="separator"
 					aria-orientation="horizontal"
 					aria-label="Resize editing pane"
-				></div>
+					tabindex="0"
+				></button>
 				<!-- Header -->
 				<div class="flex items-center justify-between border-b border-gray-300 bg-white p-4">
 					<h3 class="text-lg font-semibold text-gray-800">
@@ -957,7 +1230,9 @@
 							class:cursor-not-allowed={hasValidationErrors}
 							disabled={hasValidationErrors}
 							on:click={handleApplyChanges}
-							title={hasValidationErrors ? 'Fix validation errors before applying' : 'Apply changes'}
+							title={hasValidationErrors
+								? 'Fix validation errors before applying'
+								: 'Apply changes'}
 						>
 							Apply
 						</button>
@@ -976,14 +1251,18 @@
 						<div class="flex items-start">
 							<div class="flex-shrink-0">
 								<svg class="h-4 w-4 text-red-400" viewBox="0 0 20 20" fill="currentColor">
-									<path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clip-rule="evenodd" />
+									<path
+										fill-rule="evenodd"
+										d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z"
+										clip-rule="evenodd"
+									/>
 								</svg>
 							</div>
 							<div class="ml-2">
 								<h4 class="text-sm font-medium text-red-800">Cannot Save Changes</h4>
 								<div class="mt-1 text-xs text-red-700">
 									<p>Please fix the following validation errors:</p>
-									<ul class="mt-1 list-disc list-inside">
+									<ul class="mt-1 list-inside list-disc">
 										{#each validationErrors as error}
 											<li>{error}</li>
 										{/each}
@@ -1033,6 +1312,18 @@
 						Property Overrides
 					</button>
 
+					{#if editingNode && editingNode.type === 'lookup'}
+						<button
+							class="border-b-2 px-4 py-2 text-sm font-medium transition-colors
+                     {activeTab === 'function'
+								? 'border-blue-500 text-blue-600'
+								: 'border-transparent text-gray-500 hover:text-gray-700'}"
+							on:click={() => (activeTab = 'function')}
+						>
+							Function
+						</button>
+					{/if}
+
 					{#if editingNode && ['ask', 'play', 'lookup'].includes(editingNode.type)}
 						<button
 							class="border-b-2 px-4 py-2 text-sm font-medium transition-colors
@@ -1052,7 +1343,9 @@
 						<!-- State Information Tab -->
 						<div class="space-y-4">
 							<div>
-								<label for="state-name" class="mb-2 block text-sm font-medium text-gray-700">State Name</label>
+								<label for="state-name" class="mb-2 block text-sm font-medium text-gray-700"
+									>State Name</label
+								>
 								<input
 									id="state-name"
 									type="text"
@@ -1062,7 +1355,9 @@
 								/>
 							</div>
 							<div>
-								<label for="state-description" class="mb-2 block text-sm font-medium text-gray-700">Description</label>
+								<label for="state-description" class="mb-2 block text-sm font-medium text-gray-700"
+									>Description</label
+								>
 								<textarea
 									id="state-description"
 									bind:value={editForm.description}
@@ -1078,18 +1373,66 @@
 						<!-- Transitions Tab -->
 						<div class="space-y-4">
 							<div class="flex items-center justify-between">
-								<h4 class="text-sm font-medium text-gray-700">Transition Labels</h4>
+								<h4 class="text-sm font-medium text-gray-700">Transitions</h4>
 							</div>
-							<div class="space-y-2">
+							<div class="space-y-4">
 								{#each editForm.transitions as transition, index}
-									<div class="flex items-center gap-2">
-										<span class="w-8 text-sm text-gray-500">#{index + 1}</span>
-										<input
-											type="text"
-											bind:value={transition.label}
-											placeholder="Transition label..."
-											class="flex-1 rounded-md border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
-										/>
+									<div class="space-y-3 rounded-lg border border-gray-200 p-4">
+										<div class="flex items-center justify-between">
+											<span class="text-sm font-medium text-gray-700">Transition #{index + 1}</span>
+											<div class="flex items-center gap-2">
+												{#if transition.type === 'Always'}
+													<span class="rounded bg-green-100 px-2 py-1 text-xs text-green-800"
+														>Always</span
+													>
+												{:else if transition.type === 'Otherwise'}
+													<span class="rounded bg-yellow-100 px-2 py-1 text-xs text-yellow-800"
+														>Otherwise</span
+													>
+												{:else if transition.type === 'Conditional'}
+													<span class="rounded bg-blue-100 px-2 py-1 text-xs text-blue-800"
+														>Conditional</span
+													>
+												{/if}
+											</div>
+										</div>
+
+										<!-- Transition Label -->
+										<div>
+											<label class="mb-1 block text-xs font-medium text-gray-600">Label</label>
+											<input
+												type="text"
+												bind:value={transition.label}
+												placeholder="Transition label..."
+												class="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+											/>
+										</div>
+
+										<!-- Transition Type -->
+										<div>
+											<label class="mb-1 block text-xs font-medium text-gray-600">Type</label>
+											<select
+												bind:value={transition.type}
+												on:change={() => handleTransitionTypeChange(transition)}
+												class="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+											>
+												<option value="Always">Always</option>
+												<option value="Otherwise">Otherwise</option>
+												<option value="Conditional">Conditional</option>
+											</select>
+										</div>
+
+										<!-- Conditional Logic -->
+										{#if transition.type === 'Conditional'}
+											{#if transition.condition}
+												<ConditionalTransitionEditor
+													bind:condition={transition.condition}
+													{flowProperties}
+													{sessionVariables}
+													on:change={() => handleConditionChange(transition)}
+												/>
+											{/if}
+										{/if}
 									</div>
 								{/each}
 								{#if editForm.transitions.length === 0}
@@ -1129,11 +1472,11 @@
 											{#each editForm.managementInfo as row}
 												<tr>
 													<td class="border p-2">
-														<input
-															type="text"
-															bind:value={row.condition}
-															placeholder="Condition..."
-															class="w-full rounded border border-gray-300 px-2 py-1 text-sm"
+														<CompactConditionEditor
+															bind:condition={row.condition}
+															{flowProperties}
+															{sessionVariables}
+															on:change={() => handleManagementConditionChange(row)}
 														/>
 													</td>
 													<td class="border p-2">
@@ -1184,6 +1527,18 @@
 						/>
 					{/if}
 
+					{#if activeTab === 'function' && editingNode && editingNode.type === 'lookup'}
+						<!-- Function Tab -->
+						<FunctionConfiguration
+							functionConfig={editForm.functionConfig}
+							{sessionVariables}
+							{flowProperties}
+							onConfigChange={(config) => {
+								editForm.functionConfig = config;
+							}}
+						/>
+					{/if}
+
 					{#if activeTab === 'prompts' && editingNode && ['ask', 'play', 'lookup'].includes(editingNode.type)}
 						<!-- Prompts Tab -->
 						<div class="space-y-4">
@@ -1222,11 +1577,11 @@
 														</select>
 													</td>
 													<td class="border p-2">
-														<input
-															type="text"
-															bind:value={row.condition}
-															placeholder="Condition..."
-															class="w-full rounded border border-gray-300 px-2 py-1 text-sm"
+														<CompactConditionEditor
+															bind:condition={row.condition}
+															{flowProperties}
+															{sessionVariables}
+															on:change={() => handlePromptConditionChange(row)}
 														/>
 													</td>
 													<td class="border p-2">
@@ -1297,28 +1652,38 @@
 
 	<!-- Loading/Migration Progress Dialog -->
 	{#if isLoading && migrationProgress.isActive}
-		<div class="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50" role="dialog" aria-labelledby="migration-progress-title" aria-modal="true">
+		<div
+			class="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50"
+			role="dialog"
+			aria-labelledby="migration-progress-title"
+			aria-modal="true"
+		>
 			<div class="mx-4 max-w-md rounded-lg bg-white p-6 shadow-xl">
 				<div class="mb-4 flex items-center">
 					<div class="mr-3 flex h-10 w-10 items-center justify-center rounded-full bg-blue-100">
-						<div class="animate-spin h-5 w-5 border-2 border-blue-600 border-t-transparent rounded-full"></div>
+						<div
+							class="h-5 w-5 animate-spin rounded-full border-2 border-blue-600 border-t-transparent"
+						></div>
 					</div>
-					<h3 id="migration-progress-title" class="text-lg font-semibold text-gray-900">Migrating Flow</h3>
+					<h3 id="migration-progress-title" class="text-lg font-semibold text-gray-900">
+						Migrating Flow
+					</h3>
 				</div>
 
 				<div class="mb-4">
-					<p class="text-sm text-gray-600 mb-3">
-						Converting your flow from the old property system to the new flow-level properties system.
+					<p class="mb-3 text-sm text-gray-600">
+						Converting your flow from the old property system to the new flow-level properties
+						system.
 					</p>
-					
+
 					<div class="mb-2">
 						<div class="flex justify-between text-sm">
 							<span class="text-gray-700">{migrationProgress.stage}</span>
 							<span class="text-gray-500">{migrationProgress.progress}%</span>
 						</div>
-						<div class="w-full bg-gray-200 rounded-full h-2 mt-1">
-							<div 
-								class="bg-blue-600 h-2 rounded-full transition-all duration-300 ease-out"
+						<div class="mt-1 h-2 w-full rounded-full bg-gray-200">
+							<div
+								class="h-2 rounded-full bg-blue-600 transition-all duration-300 ease-out"
 								style="width: {migrationProgress.progress}%"
 								role="progressbar"
 								aria-valuenow={migrationProgress.progress}
@@ -1328,9 +1693,10 @@
 							></div>
 						</div>
 					</div>
-					
-					<p class="text-xs text-gray-500 mt-2">
-						Please wait while we migrate your flow. This process is automatic and will preserve all your data.
+
+					<p class="mt-2 text-xs text-gray-500">
+						Please wait while we migrate your flow. This process is automatic and will preserve all
+						your data.
 					</p>
 				</div>
 			</div>
@@ -1339,11 +1705,18 @@
 
 	<!-- General Loading Dialog -->
 	{#if isLoading && !migrationProgress.isActive}
-		<div class="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50" role="dialog" aria-labelledby="loading-title" aria-modal="true">
+		<div
+			class="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50"
+			role="dialog"
+			aria-labelledby="loading-title"
+			aria-modal="true"
+		>
 			<div class="mx-4 max-w-md rounded-lg bg-white p-6 shadow-xl">
 				<div class="flex items-center">
 					<div class="mr-3 flex h-10 w-10 items-center justify-center rounded-full bg-blue-100">
-						<div class="animate-spin h-5 w-5 border-2 border-blue-600 border-t-transparent rounded-full"></div>
+						<div
+							class="h-5 w-5 animate-spin rounded-full border-2 border-blue-600 border-t-transparent"
+						></div>
 					</div>
 					<div>
 						<h3 id="loading-title" class="text-lg font-semibold text-gray-900">Loading Flow</h3>
@@ -1367,12 +1740,13 @@
 
 				<div class="mb-6">
 					<p class="mb-4 text-gray-600">
-						Your flow has been successfully migrated from the old property system to the new flow-level properties system.
+						Your flow has been successfully migrated from the old property system to the new
+						flow-level properties system.
 					</p>
 
 					<div class="rounded-lg bg-gray-50 p-4">
-						<h4 class="font-medium text-gray-900 mb-2">Migration Summary:</h4>
-						<ul class="text-sm text-gray-600 space-y-1">
+						<h4 class="mb-2 font-medium text-gray-900">Migration Summary:</h4>
+						<ul class="space-y-1 text-sm text-gray-600">
 							<li>• Properties found: {migrationReport.propertiesFound}</li>
 							<li>• Flow-level properties created: {migrationReport.propertiesMigrated}</li>
 							<li>• Property overrides created: {migrationReport.overridesCreated}</li>
@@ -1381,8 +1755,8 @@
 
 					{#if migrationReport.validationErrors.length > 0}
 						<div class="mt-4 rounded-lg bg-yellow-50 p-4">
-							<h4 class="font-medium text-yellow-800 mb-2">Migration Warnings:</h4>
-							<ul class="text-sm text-yellow-700 space-y-1">
+							<h4 class="mb-2 font-medium text-yellow-800">Migration Warnings:</h4>
+							<ul class="space-y-1 text-sm text-yellow-700">
 								{#each migrationReport.validationErrors as error}
 									<li>• {error}</li>
 								{/each}
@@ -1392,9 +1766,10 @@
 
 					{#if migrationBackup}
 						<div class="mt-4 rounded-lg bg-blue-50 p-4">
-							<h4 class="font-medium text-blue-800 mb-2">Backup Available:</h4>
-							<p class="text-sm text-blue-700 mb-2">
-								A backup of your original flow has been created. You can download it for safekeeping.
+							<h4 class="mb-2 font-medium text-blue-800">Backup Available:</h4>
+							<p class="mb-2 text-sm text-blue-700">
+								A backup of your original flow has been created. You can download it for
+								safekeeping.
 							</p>
 							<button
 								class="rounded bg-blue-500 px-3 py-1 text-sm text-white transition-colors hover:bg-blue-600"

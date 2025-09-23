@@ -5,6 +5,8 @@ import { defineConfig } from 'vite';
 export default defineConfig({
 	plugins: [tailwindcss(), sveltekit()],
 	test: {
-		environment: 'jsdom'
+		environment: 'jsdom',
+		setupFiles: ['src/test-setup.ts'],
+		globals: true
 	}
 });

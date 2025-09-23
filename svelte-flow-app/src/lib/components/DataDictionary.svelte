@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { FlowProperty, PropertyType, Node } from '$lib/types';
+	import type { FlowProperty, PropertyType, Node, SessionVariable } from '$lib/types';
 	import { createEventDispatcher } from 'svelte';
 	import {
 		validateProperty,
@@ -15,15 +15,18 @@
 		type PropertyUsage
 	} from '$lib/propertyReferences';
 	import PropertyValueInput from './PropertyValueInput.svelte';
+	import SessionDataSection from './SessionDataSection.svelte';
 
 	export let flowProperties: FlowProperty[] = [];
 	export let nodes: Node[] = [];
+	export let sessionVariables: SessionVariable[] = [];
 
 	const dispatch = createEventDispatcher<{
 		propertiesChange: { properties: FlowProperty[] };
 		propertyDelete: { propertyId: string };
 		nodesChange: { nodes: Node[] };
 		propertyRename: { oldName: string; newName: string; propertyId: string };
+		sessionVariablesChange: { variables: SessionVariable[] };
 	}>();
 
 	let editingPropertyId: string | null = null;
@@ -213,8 +216,8 @@
 	function executeDelete() {
 		if (!propertyToDelete) return;
 
-		flowProperties = flowProperties.filter((p) => p.id !== propertyToDelete.id);
-		dispatch('propertyDelete', { propertyId: propertyToDelete.id });
+		flowProperties = flowProperties.filter((p) => p.id !== propertyToDelete!.id);
+		dispatch('propertyDelete', { propertyId: propertyToDelete!.id });
 		dispatch('propertiesChange', { properties: flowProperties });
 
 		showDeleteConfirm = false;
@@ -341,6 +344,11 @@
 				}
 				break;
 		}
+	}
+
+	function handleSessionVariablesChange(event: CustomEvent<{ variables: SessionVariable[] }>) {
+		sessionVariables = event.detail.variables;
+		dispatch('sessionVariablesChange', { variables: sessionVariables });
 	}
 </script>
 
@@ -494,13 +502,15 @@
 									{#if editingPropertyId === property.id}
 										<select
 											bind:value={property.type}
-											on:change={(e) => handleTypeChange(property, e.target.value)}
+											on:change={(e) => handleTypeChange(property, (e.target as HTMLSelectElement).value as PropertyType)}
 											class="w-full rounded border border-gray-300 px-2 py-1 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
 											aria-label="Property type"
 										>
 											<option value="String">String</option>
 											<option value="Integer">Integer</option>
 											<option value="Boolean">Boolean</option>
+											<option value="Map">Map</option>
+											<option value="Object">Object</option>
 										</select>
 									{:else}
 										<span class="rounded bg-gray-100 px-2 py-1 text-xs font-medium text-gray-700">
@@ -638,6 +648,12 @@
 				</button>
 			</div>
 		{/if}
+
+		<!-- Session Variables Section -->
+		<SessionDataSection 
+			{sessionVariables} 
+			on:sessionVariablesChange={handleSessionVariablesChange}
+		/>
 	</div>
 </div>
 

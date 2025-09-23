@@ -1,10 +1,20 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import type { FlowData, LegacyNode } from './types';
-import { migrateStatePropertiesToFlow, needsMigration, validateMigratedData } from './migration';
+import type { FlowData, LegacyNode, SessionVariable } from './types';
+import { migrateStatePropertiesToFlow, needsMigration, validateMigratedData, migrateFlowDataForSessionVariables, needsSessionVariableMigration } from './migration';
+import { 
+  serializeFlowData, 
+  deserializeFlowData, 
+  validateSessionVariables,
+  createSessionVariable,
+  updateSessionVariable,
+  getSessionVariablesByScope,
+  findSessionVariableByName
+} from './persistence';
 
 describe('Flow Persistence Integration', () => {
   let sampleLegacyFlowData: any;
   let sampleNewFlowData: FlowData;
+  let sampleSessionVariables: SessionVariable[];
 
   beforeEach(() => {
     // Sample legacy flow data as it would be loaded from a file
@@ -21,7 +31,7 @@ describe('Flow Persistence Integration', () => {
           y: 100,
           selected: false,
           transitions: [
-            { id: 'trans-1', label: 'Continue', targetNodeId: 'node-2' }
+            { id: 'trans-1', label: 'Continue', type: 'Always', targetNodeId: 'node-2' }
           ],
           managementInfo: [],
           prompts: [],
@@ -92,8 +102,40 @@ describe('Flow Persistence Integration', () => {
       flowProperties: [
         { id: 'flow-prop-1', name: 'userName', type: 'String', defaultValue: 'DefaultUser' },
         { id: 'flow-prop-2', name: 'userAge', type: 'Integer', defaultValue: '18' }
-      ]
+      ],
+      sessionVariables: []
     };
+
+    // Sample session variables
+    sampleSessionVariables = [
+      {
+        id: 'session-1',
+        name: 'userSession',
+        type: 'String',
+        scope: 'Local',
+        value: 'active',
+        createdAt: new Date('2024-01-01'),
+        updatedAt: new Date('2024-01-01')
+      },
+      {
+        id: 'session-2',
+        name: 'userPreferences',
+        type: 'Map',
+        scope: 'Global',
+        value: JSON.stringify({ theme: 'dark', language: 'en' }),
+        createdAt: new Date('2024-01-01'),
+        updatedAt: new Date('2024-01-01')
+      },
+      {
+        id: 'session-3',
+        name: 'userProfile',
+        type: 'Object',
+        scope: 'Global',
+        value: JSON.stringify({ name: 'John', age: 30, vip: true }),
+        createdAt: new Date('2024-01-01'),
+        updatedAt: new Date('2024-01-01')
+      }
+    ];
   });
 
   describe('Complete Migration Workflow', () => {
@@ -326,6 +368,220 @@ describe('Flow Persistence Integration', () => {
       expect(currentData.name).toBe(sampleNewFlowData.name);
       expect(currentData.nodes.length).toBe(sampleNewFlowData.nodes.length);
       expect(currentData.flowProperties.length).toBe(sampleNewFlowData.flowProperties.length);
+    });
+  });
+
+  describe('Session Variable Persistence', () => {
+    it('should serialize and deserialize flow data with session variables', () => {
+      const flowDataWithSessions = {
+        ...sampleNewFlowData,
+        sessionVariables: sampleSessionVariables
+      };
+
+      // Serialize
+      const serialized = serializeFlowData(flowDataWithSessions);
+      expect(serialized).toBeTruthy();
+
+      // Deserialize
+      const deserialized = deserializeFlowData(serialized);
+      
+      expect(deserialized.sessionVariables).toHaveLength(3);
+      expect(deserialized.sessionVariables![0].name).toBe('userSession');
+      expect(deserialized.sessionVariables![1].name).toBe('userPreferences');
+      expect(deserialized.sessionVariables![2].name).toBe('userProfile');
+    });
+
+    it('should migrate flow data without session variables', () => {
+      const flowDataWithoutSessions = {
+        ...sampleNewFlowData
+      };
+      delete (flowDataWithoutSessions as any).sessionVariables;
+
+      expect(needsSessionVariableMigration(flowDataWithoutSessions)).toBe(true);
+
+      const migrated = migrateFlowDataForSessionVariables(flowDataWithoutSessions);
+      expect(migrated.sessionVariables).toBeDefined();
+      expect(migrated.sessionVariables).toHaveLength(0);
+    });
+
+    it('should validate session variables during serialization', () => {
+      const invalidSessionVariable: SessionVariable = {
+        id: 'invalid-1',
+        name: '', // Invalid: empty name
+        type: 'String',
+        scope: 'Local',
+        value: 'test',
+        createdAt: new Date(),
+        updatedAt: new Date()
+      };
+
+      const flowDataWithInvalidSessions = {
+        ...sampleNewFlowData,
+        sessionVariables: [invalidSessionVariable]
+      };
+
+      expect(() => serializeFlowData(flowDataWithInvalidSessions)).toThrow('Session variable validation failed');
+    });
+
+    it('should handle complex data types in session variables', () => {
+      const complexSessionVariables: SessionVariable[] = [
+        {
+          id: 'map-var',
+          name: 'userSettings',
+          type: 'Map',
+          scope: 'Local',
+          value: JSON.stringify({ key1: 'value1', key2: 'value2' }),
+          createdAt: new Date(),
+          updatedAt: new Date()
+        },
+        {
+          id: 'obj-var',
+          name: 'userData',
+          type: 'Object',
+          scope: 'Global',
+          value: JSON.stringify({ nested: { data: true }, array: [1, 2, 3] }),
+          createdAt: new Date(),
+          updatedAt: new Date()
+        }
+      ];
+
+      const flowData = {
+        ...sampleNewFlowData,
+        sessionVariables: complexSessionVariables
+      };
+
+      const serialized = serializeFlowData(flowData);
+      const deserialized = deserializeFlowData(serialized);
+
+      expect(deserialized.sessionVariables).toHaveLength(2);
+      
+      const mapVar = deserialized.sessionVariables!.find(v => v.name === 'userSettings');
+      expect(mapVar).toBeDefined();
+      expect(JSON.parse(mapVar!.value)).toEqual({ key1: 'value1', key2: 'value2' });
+
+      const objVar = deserialized.sessionVariables!.find(v => v.name === 'userData');
+      expect(objVar).toBeDefined();
+      expect(JSON.parse(objVar!.value)).toEqual({ nested: { data: true }, array: [1, 2, 3] });
+    });
+
+    it('should handle legacy flow migration with session variables', () => {
+      const legacyFlowWithSessions = {
+        ...sampleLegacyFlowData,
+        sessionVariables: sampleSessionVariables
+      };
+
+      const serialized = JSON.stringify(legacyFlowWithSessions);
+      const deserialized = deserializeFlowData(serialized);
+
+      // Should migrate flow properties and preserve session variables
+      expect(deserialized.flowProperties.length).toBeGreaterThan(0);
+      expect(deserialized.sessionVariables).toHaveLength(3);
+      expect(needsMigration(deserialized.nodes)).toBe(false);
+    });
+
+    it('should filter session variables by scope', () => {
+      const localVars = getSessionVariablesByScope(sampleSessionVariables, 'Local');
+      const globalVars = getSessionVariablesByScope(sampleSessionVariables, 'Global');
+
+      expect(localVars).toHaveLength(1);
+      expect(localVars[0].name).toBe('userSession');
+
+      expect(globalVars).toHaveLength(2);
+      expect(globalVars.map(v => v.name)).toEqual(['userPreferences', 'userProfile']);
+    });
+
+    it('should find session variables by name', () => {
+      const found = findSessionVariableByName(sampleSessionVariables, 'userPreferences');
+      const notFound = findSessionVariableByName(sampleSessionVariables, 'nonexistent');
+
+      expect(found).toBeDefined();
+      expect(found!.type).toBe('Map');
+      expect(found!.scope).toBe('Global');
+
+      expect(notFound).toBeUndefined();
+    });
+
+    it('should create new session variables with defaults', () => {
+      const newVar = createSessionVariable('testVar', 'Integer', 'Global');
+
+      expect(newVar.id).toBeTruthy();
+      expect(newVar.name).toBe('testVar');
+      expect(newVar.type).toBe('Integer');
+      expect(newVar.scope).toBe('Global');
+      expect(newVar.value).toBe('0');
+      expect(newVar.createdAt).toBeInstanceOf(Date);
+      expect(newVar.updatedAt).toBeInstanceOf(Date);
+    });
+
+    it('should update session variables correctly', () => {
+      const original = sampleSessionVariables[0];
+      const updated = updateSessionVariable(original, {
+        name: 'updatedSession',
+        value: 'newValue'
+      });
+
+      expect(updated.name).toBe('updatedSession');
+      expect(updated.value).toBe('newValue');
+      expect(updated.type).toBe(original.type);
+      expect(updated.scope).toBe(original.scope);
+      expect(updated.updatedAt.getTime()).toBeGreaterThan(original.updatedAt.getTime());
+    });
+
+    it('should handle type changes in session variable updates', () => {
+      const stringVar = createSessionVariable('testVar', 'String', 'Local');
+      stringVar.value = 'true';
+
+      const updatedToBool = updateSessionVariable(stringVar, { type: 'Boolean' });
+
+      expect(updatedToBool.type).toBe('Boolean');
+      expect(updatedToBool.value).toBe('true'); // Should be re-serialized for Boolean type
+    });
+
+    it('should validate session variable collections', () => {
+      const validVariables = sampleSessionVariables;
+      const validation = validateSessionVariables(validVariables);
+
+      expect(validation.isValid).toBe(true);
+      expect(validation.errors).toHaveLength(0);
+    });
+
+    it('should detect duplicate session variable names', () => {
+      const duplicateVariables = [
+        ...sampleSessionVariables,
+        {
+          id: 'duplicate-1',
+          name: 'userSession', // Duplicate name
+          type: 'String' as const,
+          scope: 'Global' as const,
+          value: 'duplicate',
+          createdAt: new Date(),
+          updatedAt: new Date()
+        }
+      ];
+
+      const validation = validateSessionVariables(duplicateVariables);
+
+      expect(validation.isValid).toBe(false);
+      expect(validation.errors.some(e => e.includes('Duplicate session variable name'))).toBe(true);
+    });
+
+    it('should handle malformed JSON in complex session variables', () => {
+      const malformedVar: SessionVariable = {
+        id: 'malformed-1',
+        name: 'badJson',
+        type: 'Object',
+        scope: 'Local',
+        value: '{ invalid json }',
+        createdAt: new Date(),
+        updatedAt: new Date()
+      };
+
+      const flowData = {
+        ...sampleNewFlowData,
+        sessionVariables: [malformedVar]
+      };
+
+      expect(() => serializeFlowData(flowData)).toThrow();
     });
   });
 });
